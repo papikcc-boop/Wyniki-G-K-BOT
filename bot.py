@@ -26,6 +26,7 @@ TEAMS = [
     "Świt Szczecin", "Śląsk II Wrocław", "Resovia"
 ]
 
+
 def get_page(url):
     response = requests.get(
         url,
@@ -35,9 +36,10 @@ def get_page(url):
     response.raise_for_status()
     return BeautifulSoup(response.text, "html.parser").get_text(" ", strip=True)
 
+
 def send(message):
     if not WEBHOOK:
-        raise RuntimeError("Brak DISCORD_WEBHOOK!")
+        return
 
     response = requests.post(
         WEBHOOK,
@@ -45,6 +47,7 @@ def send(message):
         timeout=20
     )
     response.raise_for_status()
+
 
 def get_matches():
     text = get_page(MATCH_URL)
@@ -80,7 +83,6 @@ def get_matches():
         home = result.group(1).strip()
         away = result.group(6).strip()
 
-        # Tylko mecze pierwszej drużyny Sandecji
         if "Sandecja Nowy Sącz" not in (home, away):
             continue
 
@@ -100,7 +102,8 @@ def get_matches():
 
     return matches
 
-def get_table():
+
+def get_table_data():
     text = get_page(TABLE_URL)
     rows = []
 
@@ -115,15 +118,66 @@ def get_table():
 
         if match:
             pos, games, points, wins, draws, losses, goals = match.groups()
-            rows.append(
-                f"**{pos}. {team}** — {points} pkt | "
-                f"{games} m. | {goals}"
-            )
+
+            rows.append({
+                "position": int(pos),
+                "team": team,
+                "games": int(games),
+                "points": int(points),
+                "wins": int(wins),
+                "draws": int(draws),
+                "losses": int(losses),
+                "goals": goals
+            })
+
+    rows.sort(key=lambda row: row["position"])
 
     if not rows:
         raise RuntimeError("Nie udało się pobrać tabeli!")
 
-    return "\n".join(rows)
+    return rows
+
+
+def match_to_dict(match):
+    return {
+        "date": match["date"].isoformat(),
+        "home": match["home"],
+        "away": match["away"],
+        "home_score": match["home_score"],
+        "away_score": match["away_score"]
+    }
+
+
+def save_discord_data(matches, table, now):
+    played = [
+        match for match in matches
+        if match["date"] <= now
+        and match["home_score"].isdigit()
+        and match["away_score"].isdigit()
+    ]
+
+    upcoming = [
+        match for match in matches
+        if match["date"] >= now
+        and match["home_score"] == "-"
+    ]
+
+    played.sort(key=lambda match: match["date"], reverse=True)
+    upcoming.sort(key=lambda match: match["date"])
+
+    data = {
+        "updated": now.isoformat(),
+        "last_match": match_to_dict(played[0]) if played else None,
+        "upcoming": [
+            match_to_dict(match) for match in upcoming[:10]
+        ],
+        "table": table,
+        "live": None
+    }
+
+    with open("discord_data.json", "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+
 
 def load_state():
     try:
@@ -136,24 +190,30 @@ def load_state():
             "table_hash": ""
         }
 
+
 def save_state(state):
     with open("state.json", "w", encoding="utf-8") as file:
         json.dump(state, file, ensure_ascii=False, indent=2)
+
 
 def main():
     now = datetime.now(TZ)
     state = load_state()
 
     matches = get_matches()
+    table_rows = get_table_data()
+
+    # Dane dla przycisków Discorda
+    save_discord_data(matches, table_rows, now)
 
     # Najbliższe spotkanie
     upcoming = [
-        m for m in matches
-        if m["date"] >= now
-        and m["home_score"] == "-"
+        match for match in matches
+        if match["date"] >= now
+        and match["home_score"] == "-"
     ]
 
-    upcoming.sort(key=lambda m: m["date"])
+    upcoming.sort(key=lambda match: match["date"])
 
     for match in upcoming[:1]:
         if match["id"] not in state["fixtures"]:
@@ -167,10 +227,10 @@ def main():
 
     # Wyniki z ostatnich 36 godzin
     recent = [
-        m for m in matches
-        if now - timedelta(hours=36) <= m["date"] <= now
-        and m["home_score"].isdigit()
-        and m["away_score"].isdigit()
+        match for match in matches
+        if now - timedelta(hours=36) <= match["date"] <= now
+        and match["home_score"].isdigit()
+        and match["away_score"].isdigit()
     ]
 
     for match in recent:
@@ -190,7 +250,12 @@ def main():
             state["scores"][match["id"]] = score
 
     # Tabela ligowa
-    table = get_table()
+    table = "\n".join(
+        f"**{row['position']}. {row['team']}** — "
+        f"{row['points']} pkt | {row['games']} m. | {row['goals']}"
+        for row in table_rows
+    )
+
     table_hash = hashlib.sha256(table.encode()).hexdigest()
 
     if table_hash != state["table_hash"]:
@@ -202,6 +267,7 @@ def main():
         state["table_hash"] = table_hash
 
     save_state(state)
+
 
 if __name__ == "__main__":
     main()
