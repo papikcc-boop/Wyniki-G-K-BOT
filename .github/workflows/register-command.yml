@@ -1,0 +1,24 @@
+name: Register Sandecja Command
+
+on:
+  workflow_dispatch:
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Register Discord command
+        env:
+          BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          APP_ID: ${{ vars.DISCORD_APPLICATION_ID }}
+        run: |
+          curl --fail-with-body -X PUT \
+            "https://discord.com/api/v10/applications/$APP_ID/commands" \
+            -H "Authorization: Bot $BOT_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '[{
+              "name": "sandecja",
+              "description": "Otwiera menu Sandecji Nowy Sącz",
+              "type": 1
+            }]'
